@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Comparateur - le bon produit selon tes criteres</title>
+<meta name="description" content="Choisis un objet, definis tes criteres, obtiens un comparatif note et triable." />
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; background:#1c1814; color:#ece4d8; font-family:'Inter',system-ui,-apple-system,sans-serif; }
+  a { color: inherit; }
+  input[type=range] { accent-color:#c08552; }
+  table { border-collapse: collapse; }
+  @keyframes pulse { 0%,100%{opacity:.3} 50%{opacity:1} }
+  @keyframes sweep { 0%{transform:translateX(-100%)} 100%{transform:translateX(400%)} }
+  @keyframes spin { to { transform: rotate(360deg) } }
+</style>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+
+<script type="text/babel">
+const { useState, useEffect } = React;
+
+/* ============================================================
+   COUCHE DE STOCKAGE — localStorage (fonctionne sur le web)
+   Pour passer a un compte Google + base de donnees plus tard,
+   il suffit de remplacer le corps de ces 4 methodes par des
+   appels a ton API. Le reste de l'appli ne change pas.
+   ============================================================ */
+const store = {
+  getHistory() {
+    try { return JSON.parse(localStorage.getItem("cmp_history") || "[]"); }
+    catch (e) { return []; }
+  },
+  setHistory(v) {
+    try { localStorage.setItem("cmp_history", JSON.stringify(v)); } catch (e) {}
+  },
+  getFavorites() {
+    try { return JSON.parse(localStorage.getItem("cmp_favorites") || "[]"); }
+    catch (e) { return []; }
+  },
+  setFavorites(v) {
+    try { localStorage.setItem("cmp_favorites", JSON.stringify(v)); } catch (e) {}
+  },
+};
+
+/* ---- Appel a NOTRE backend, jamais a Anthropic directement ---- */
+async function callClaude(prompt, useSearch) {
+  const res = await fetch("/api/claude", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: prompt, useSearch: !!useSearch }),
+  });
+  const data = await res.json().catch(function () { return {}; });
+  if (!res.ok) throw new Error(data.error || "Erreur reseau");
+  return data.text || "";
+}
+
+function extractJSON(text) {
+  let t = String(text).replace(/```json|```/g, "").trim();
+  const start = t.search(/[\[{]/);
+  if (start > 0) t = t.slice(start);
+  const end = Math.max(t.lastIndexOf("}"), t.lastIndexOf("]"));
+  if (end > 0) t = t.slice(0, end + 1);
+  try { return JSON.parse(t); }
+  catch (e) {
+    const objs = t.match(/\{[^{}]*\}/g);
+    if (objs && objs.length) {
+      const ok = objs.map(function (o) { try { return JSON.parse(o); } catch (err) { return null; } }).filter(Boolean);
+      if (ok.length) return ok;
+    }
+    throw e;
+  }
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+
+function dateLabel(ts) {
+  const d = new Date(ts);
+  const p = function (n) { return n < 10 ? "0" + n : "" + n; };
+  return p(d.getDate()) + "/" + p(d.getMonth() + 1) + " " + p(d.getHours()) + "h" + p(d.getMinutes());
+}
+
+const LINK_RULE = "IMPORTANT pour url et img : ne donne JAMAIS d'URL inventee. Pour url, mets le lien d'une page reelle que tu connais (fiche produit d'un marchand connu ou page officielle de la marque) ; si tu n'es pas sur a 100%, laisse url vide (\"\"). Pour img, mets une URL d'image directe se terminant par .jpg .jpeg .png ou .webp si tu en connais une, sinon laisse img vide (\"\"). Mieux vaut un champ vide qu'un lien casse.\n";
+
+const c = {
+  bg:"#1c1814", panel:"#26211b", panel2:"#211c16", border:"#3a322a",
+  text:"#ece4d8", dim:"#9a8d7c", accent:"#c08552", accent2:"#7d8a5c",
+  sand:"#d8c4a0", danger:"#b5654a",
+};
+
+function Loader(props) {
+  const steps = props.steps, active = props.active;
+  return (
+    <div style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:12, padding:28, textAlign:"center" }}>
+      <div style={{ width:46, height:46, margin:"0 auto 18px", borderRadius:"50%", border:"3px solid "+c.border, borderTopColor:c.accent, animation:"spin 0.9s linear infinite" }} />
+      <div style={{ display:"grid", gap:10, maxWidth:340, margin:"0 auto" }}>
+        {steps.map(function (s, i) {
+          return (
+            <div key={i} style={{ display:"flex", alignItems:"center", gap:10, opacity: i<=active?1:0.35, transition:"opacity .4s" }}>
+              <span style={{ width:18, color: i<active?c.accent2:c.accent, fontWeight:700 }}>{i<active?"\u2713":i===active?"\u2022":"\u25cb"}</span>
+              <span style={{ fontSize:14, textAlign:"left", animation: i===active?"pulse 1.2s ease-in-out infinite":"none" }}>{s}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ height:3, background:c.border, borderRadius:3, marginTop:20, overflow:"hidden", position:"relative" }}>
+        <div style={{ position:"absolute", width:"25%", height:"100%", background:c.accent, animation:"sweep 1.4s ease-in-out infinite" }} />
+      </div>
+    </div>
+  );
+}
+
+function looksValidUrl(u) {
+  if (!u || typeof u !== "string") return false;
+  if (!/^https?:\/\//i.test(u)) return false;
+  if (/example\.com|votre-?site|placeholder|url-?ici|\.\.\./i.test(u)) return false;
+  return true;
+}
+function searchUrl(nom) { return "https://www.google.com/search?tbm=shop&q=" + encodeURIComponent(nom||""); }
+function imgSearchUrl(nom) { return "https://www.google.com/search?tbm=isch&q=" + encodeURIComponent(nom||""); }
+function initiales(nom) {
+  const w = String(nom||"?").trim().split(/\s+/);
+  let s = w[0] ? w[0][0] : "?";
+  if (w[1]) s += w[1][0];
+  return s.toUpperCase();
+}
+
+function Thumb(props) {
+  const p = props.p, size = props.size || 44;
+  const [broken, setBroken] = useState(false);
+  const showImg = p.img && looksValidUrl(p.img) && !broken;
+  const box = { width:size, height:size, borderRadius:6, background:c.panel2, flexShrink:0, display:"flex", alignItems:"center", justifyContent:"center", overflow:"hidden", textDecoration:"none" };
+  if (showImg) {
+    return (
+      <a href={imgSearchUrl(p.nom)} target="_blank" rel="noreferrer" style={box} title="Voir des images">
+        <img src={p.img} alt={p.nom} style={{ width:size, height:size, objectFit:"cover" }} onError={function(){ setBroken(true); }} />
+      </a>
+    );
+  }
+  return (
+    <a href={imgSearchUrl(p.nom)} target="_blank" rel="noreferrer" style={Object.assign({}, box, { color:c.sand, fontWeight:700, fontSize: size>40?15:12 })} title="Voir des images du produit">
+      {initiales(p.nom)}
+    </a>
+  );
+}
+
+function App() {
+  const [view, setView] = useState("compare");
+  const [step, setStep] = useState("object");
+  const [objet, setObjet] = useState("");
+  const [budget, setBudget] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [loadSteps, setLoadSteps] = useState([]);
+  const [loadActive, setLoadActive] = useState(0);
+  const [error, setError] = useState("");
+  const [criteria, setCriteria] = useState([]);
+  const [market, setMarket] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [removed, setRemoved] = useState([]);
+  const [sortKey, setSortKey] = useState("match");
+  const [sortDir, setSortDir] = useState("desc");
+  const [brandPanel, setBrandPanel] = useState(null);
+  const [showRange, setShowRange] = useState(false);
+  const [rangeMin, setRangeMin] = useState("");
+  const [rangeMax, setRangeMax] = useState("");
+  const [productTypes, setProductTypes] = useState([]);
+  const [chosenType, setChosenType] = useState("");
+  const [precision, setPrecision] = useState("");
+  const [addCritText, setAddCritText] = useState("");
+  const [addingCrit, setAddingCrit] = useState(false);
+  const [showBrandInput, setShowBrandInput] = useState(false);
+  const [brandQuery, setBrandQuery] = useState("");
+  const [history, setHistoryState] = useState([]);
+  const [favorites, setFavoritesState] = useState([]);
+  const [relaunch, setRelaunch] = useState(null);
+  const [favOpen, setFavOpen] = useState({});
+
+  useEffect(function () {
+    setHistoryState(store.getHistory());
+    setFavoritesState(store.getFavorites());
+  }, []);
+
+  function saveHistory(v) { store.setHistory(v); setHistoryState(v); }
+  function saveFavorites(v) { store.setFavorites(v); setFavoritesState(v); }
+
+  function runLoader(stepsArr) {
+    setLoadSteps(stepsArr); setLoadActive(0);
+    let i = 0;
+    const iv = setInterval(function () { i++; if (i < stepsArr.length) setLoadActive(i); else clearInterval(iv); }, 1400);
+    return iv;
+  }
+
+  function fullObjet() {
+    let o = chosenType || objet;
+    if (precision.trim()) o += " (" + precision.trim() + ")";
+    return o;
+  }
+
+  function recordSearch(obj, prods) {
+    const entry = {
+      id: uid(), ts: Date.now(), objet: obj,
+      rawObjet: objet, chosenType: chosenType, precision: precision,
+      criteria: criteria.map(function (x) { return { label:x.label, desc:x.desc, active:x.active, weight:x.weight, custom:x.custom }; }),
+      count: prods.length,
+    };
+    const h = store.getHistory();
+    h.unshift(entry);
+    saveHistory(h.slice(0, 100));
+  }
+
+  async function proposeTypes() {
+    if (!objet.trim()) return;
+    setLoading(true); setError("");
+    const iv = runLoader(["Analyse de ta demande","Identification des types de produits","Preparation des propositions"]);
+    try {
+      const prompt = "Un utilisateur cherche a comparer un produit qu'il a decrit ainsi : \"" + objet + "\". Cette formulation peut etre ambigue. Propose 4 a 6 types de produits PRECIS qui pourraient correspondre.\nReponds UNIQUEMENT en JSON : un tableau d'objets {\"type\":\"nom precis\",\"desc\":\"courte precision\"}. Du plus probable au moins probable. Aucun texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      setProductTypes(extractJSON(out)); setChosenType(""); setStep("type");
+    } catch (e) { setError(e.message || "Analyse impossible."); }
+    finally { clearInterval(iv); setLoading(false); }
+  }
+
+  async function genCriteria() {
+    setLoading(true); setError("");
+    const obj = fullObjet();
+    const iv = runLoader(["Recherche de comparatifs en ligne","Lecture des tests et guides d'achat","Extraction des criteres recurrents","Construction du questionnaire"]);
+    try {
+      const prompt = "Cherche sur le web plusieurs comparatifs, tests et guides d'achat recents pour \"" + obj + "\". Identifie les criteres de choix VRAIMENT determinants pour ce produit precis." + (precision.trim() ? " Tiens compte de cette precision : \"" + precision.trim() + "\"." : "") + "\nReponds UNIQUEMENT en JSON : un tableau de 6 a 8 objets {\"label\":\"nom court\",\"desc\":\"pourquoi ce critere compte\"}. Aucun texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      const arr = extractJSON(out);
+      setCriteria(arr.map(function (x, i) { return { id:i, label:x.label, desc:x.desc, active:true, weight:3 }; }));
+      setStep("criteria");
+    } catch (e) { setError(e.message || "Generation des criteres impossible."); }
+    finally { clearInterval(iv); setLoading(false); }
+  }
+
+  async function addCustomCriterion() {
+    const txt = addCritText.trim();
+    if (!txt) return;
+    setAddingCrit(true);
+    try {
+      const prompt = "Pour le produit \"" + fullObjet() + "\", reformule ce critere decrit par l'utilisateur : \"" + txt + "\" en critere clair.\nReponds UNIQUEMENT en JSON : {\"label\":\"nom court\",\"desc\":\"ce qu'il evalue\"}. Aucun texte autour, pas de backticks.";
+      const out = await callClaude(prompt, false);
+      const obj = extractJSON(out);
+      setCriteria(function (cs) { return cs.concat([{ id:uid(), label:obj.label, desc:obj.desc, active:true, weight:4, custom:true }]); });
+      setAddCritText("");
+    } catch (e) {
+      setCriteria(function (cs) { return cs.concat([{ id:uid(), label:txt, desc:"Critere ajoute manuellement", active:true, weight:4, custom:true }]); });
+      setAddCritText("");
+    } finally { setAddingCrit(false); }
+  }
+
+  function critPromptBlock() {
+    return criteria.filter(function (x) { return x.active; })
+      .map(function (x) { return "- " + x.label + " (importance " + x.weight + "/5): " + x.desc; }).join("\n");
+  }
+
+  function buildScanPrompt() {
+    let feedback = "";
+    if (removed.length || products.length) {
+      const kept = products.map(function (p) { return p.nom; }).join(", ");
+      const rej = removed.map(function (p) { return p.nom + " (" + p.prix + ")"; }).join(", ");
+      feedback = "\nCONTEXTE DE RESCAN :\n" +
+        (kept ? "GARDES (apprecies) : " + kept + ".\n" : "") +
+        (rej ? "SUPPRIMES (a eviter, comprends pourquoi) : " + rej + ".\n" : "") +
+        "Propose de NOUVEAUX produits proches des gardes, evite le profil des supprimes.";
+    }
+    return "Recherche sur le web des produits reels correspondant a : \"" + fullObjet() + "\"" + (budget ? ", budget " + budget : "") + ".\n" +
+      "Evalue selon ces criteres ponderes :\n" + critPromptBlock() + "\n" + feedback + "\n\n" +
+      "Trouve 5 produits reels. Pour CHAQUE produit remplis OBLIGATOIREMENT : nom (marque + modele), prix en euros, desc (10 mots max), quality/value/match (0-100), url, img.\n" + LINK_RULE +
+      "Reponds UNIQUEMENT en JSON compact : [{\"nom\":\"...\",\"prix\":\"...\",\"desc\":\"...\",\"quality\":0,\"value\":0,\"match\":0,\"url\":\"...\",\"img\":\"...\"}]\nPas de texte autour, pas de backticks.";
+  }
+
+  async function genMarket() {
+    try {
+      const prompt = "Synthese marche pour \"" + fullObjet() + "\". Reponds UNIQUEMENT en JSON :\n{\"prixMoyen\":\"fourchette en euros\",\"low\":{\"marques\":\"2-3 marques\",\"desc\":\"phrase\"},\"mid\":{\"marques\":\"2-3 marques\",\"desc\":\"phrase\"},\"high\":{\"marques\":\"2-3 marques\",\"desc\":\"phrase\"}}\nPas de texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      setMarket(extractJSON(out));
+    } catch (e) {}
+  }
+
+  async function compareBrands(gammeKey, gammeLabel) {
+    setBrandPanel({ gamme:gammeLabel, loading:true, brands:[] });
+    try {
+      const hint = market && market[gammeKey] ? market[gammeKey].marques : "";
+      const prompt = "Pour \"" + fullObjet() + "\", compare les principales marques du segment " + gammeLabel + (hint ? " (ex : " + hint + ")" : "") + ".\nDonne 3 a 5 marques. Reponds UNIQUEMENT en JSON : [{\"marque\":\"nom\",\"prix\":\"fourchette en euros\",\"forces\":\"phrase\",\"faiblesses\":\"phrase\",\"pourQui\":\"quelques mots\"}]\nPas de texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      setBrandPanel({ gamme:gammeLabel, loading:false, brands: extractJSON(out) });
+    } catch (e) { setBrandPanel({ gamme:gammeLabel, loading:false, brands:[], error:true }); }
+  }
+
+  async function scanWithBudget(budgetLabel) {
+    setLoading(true); setError("");
+    const iv = runLoader(["Application de la gamme de prix","Recherche de produits cibles","Comparaison prix et qualite","Notation selon tes criteres"]);
+    try {
+      const prompt = "Recherche sur le web des produits reels correspondant a : \"" + fullObjet() + "\", gamme de prix : " + budgetLabel + ". Ne propose QUE des produits dans cette fourchette.\nEvalue selon ces criteres ponderes :\n" + critPromptBlock() + "\n\nTrouve 5 produits reels. Pour CHAQUE produit remplis OBLIGATOIREMENT : nom (marque + modele), prix en euros, desc (10 mots max), quality/value/match (0-100), url, img.\n" + LINK_RULE + "Reponds UNIQUEMENT en JSON compact : [{\"nom\":\"...\",\"prix\":\"...\",\"desc\":\"...\",\"quality\":0,\"value\":0,\"match\":0,\"url\":\"...\",\"img\":\"...\"}]\nPas de texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      const arr = extractJSON(out);
+      setProducts(arr); setRemoved([]);
+      recordSearch(fullObjet() + " | " + budgetLabel, arr);
+    } catch (e) { setError(e.message || "Scan impossible."); }
+    finally { clearInterval(iv); setLoading(false); }
+  }
+
+  function scanRange() {
+    const lo = String(rangeMin).trim(), hi = String(rangeMax).trim();
+    if (!lo && !hi) return;
+    let label;
+    if (lo && hi) label = "entre " + lo + " et " + hi + " euros";
+    else if (lo) label = "a partir de " + lo + " euros";
+    else label = "jusqu'a " + hi + " euros";
+    setBudget(label); setShowRange(false); scanWithBudget(label);
+  }
+
+  async function addBrandProducts() {
+    const q = brandQuery.trim();
+    if (!q) return;
+    setLoading(true); setError(""); setShowBrandInput(false);
+    const iv = runLoader(["Analyse des marques indiquees","Classement par gamme de prix","Recherche de produits concordants","Notation selon tes criteres"]);
+    try {
+      const existing = products.map(function (p) { return p.nom; }).join(", ");
+      const prompt = "Pour \"" + fullObjet() + "\", l'utilisateur connait ces marques et veut les integrer : \"" + q + "\".\n1) Determine la gamme de chaque marque (low/mid/high).\n2) Trouve des produits reels actuels de ces marques correspondant au type.\nEvalue selon ces criteres ponderes :\n" + critPromptBlock() + "\n" + (existing ? "Pas de doublons de : " + existing + ".\n" : "") + "Donne 3 a 5 produits. Pour CHAQUE produit remplis OBLIGATOIREMENT : nom (marque + modele), gamme (low/mid/high), prix en euros, desc (10 mots max), quality/value/match (0-100), url, img.\n" + LINK_RULE + "Reponds UNIQUEMENT en JSON compact : [{\"nom\":\"...\",\"gamme\":\"...\",\"prix\":\"...\",\"desc\":\"...\",\"quality\":0,\"value\":0,\"match\":0,\"url\":\"...\",\"img\":\"...\"}]\nPas de texte autour, pas de backticks.";
+      const out = await callClaude(prompt, true);
+      const arr = extractJSON(out).map(function (p) { return Object.assign({}, p, { fromBrand:true }); });
+      setProducts(function (ps) { return ps.concat(arr); });
+      setBrandQuery("");
+    } catch (e) { setError(e.message || "Ajout des marques impossible."); }
+    finally { clearInterval(iv); setLoading(false); }
+  }
+
+  async function scan(isRescan) {
+    setLoading(true); setError("");
+    const iv = runLoader(isRescan
+      ? ["Integration de tes preferences","Recherche de produits affines","Analyse prix et qualite","Notation selon tes criteres"]
+      : ["Scan du marche en cours","Recherche de produits reels","Comparaison prix et qualite","Notation selon tes criteres"]);
+    try {
+      const out = await callClaude(buildScanPrompt(), true);
+      const arr = extractJSON(out);
+      setProducts(arr);
+      if (!isRescan) { genMarket(); recordSearch(fullObjet(), arr); }
+      setStep("results"); setView("compare");
+    } catch (e) { setError(e.message || "Scan impossible."); }
+    finally { clearInterval(iv); setLoading(false); }
+  }
+
+  function removeProduct(target) {
+    setRemoved(function (r) { return r.concat([target]); });
+    setProducts(function (ps) { return ps.filter(function (p) { return p !== target; }); });
+  }
+
+  function toggleLike(p) {
+    const favs = store.getFavorites();
+    const key = (p.url || "") + "|" + p.nom;
+    const idx = favs.findIndex(function (f) { return f.key === key && f.searchObjet === fullObjet(); });
+    if (idx >= 0) { favs.splice(idx, 1); saveFavorites(favs); return; }
+    favs.unshift({
+      id: uid(), key: key, ts: Date.now(),
+      searchObjet: fullObjet(),
+      criteria: criteria.map(function (x) { return { label:x.label, desc:x.desc, active:x.active, weight:x.weight, custom:x.custom }; }),
+      nom: p.nom, prix: p.prix, desc: p.desc || p.note || "", url: p.url || "", img: p.img || "",
+      quality: p.quality, value: p.value, match: p.match,
+    });
+    saveFavorites(favs);
+  }
+  function isLiked(p) {
+    const key = (p.url || "") + "|" + p.nom;
+    return favorites.some(function (f) { return f.key === key && f.searchObjet === fullObjet(); });
+  }
+  function removeFavorite(id) { saveFavorites(store.getFavorites().filter(function (f) { return f.id !== id; })); }
+  function removeHistory(id) { saveHistory(store.getHistory().filter(function (h) { return h.id !== id; })); }
+  function clearHistory() { saveHistory([]); }
+  function clearFavorites() { saveFavorites([]); }
+
+  function askRelaunch(ctx) { setRelaunch(ctx); }
+  function applyContext(ctx) {
+    setObjet(ctx.rawObjet || ctx.searchObjet || ctx.objet || "");
+    setChosenType(ctx.chosenType || "");
+    setPrecision(ctx.precision || "");
+    setCriteria((ctx.criteria || []).map(function (x, i) {
+      return { id:i, label:x.label, desc:x.desc, active: x.active !== false, weight: x.weight || 3, custom:x.custom };
+    }));
+    setProducts([]); setRemoved([]); setMarket(null); setBrandPanel(null);
+  }
+  function doRelaunchScan() {
+    const ctx = relaunch; setRelaunch(null);
+    applyContext(ctx); setView("compare");
+    setTimeout(function () { scan(false); }, 0);
+  }
+  function doRelaunchEdit() {
+    const ctx = relaunch; setRelaunch(null);
+    applyContext(ctx); setView("compare"); setStep("criteria");
+  }
+
+  function toggleCrit(id) { setCriteria(function (cs) { return cs.map(function (x) { return x.id === id ? Object.assign({}, x, { active: !x.active }) : x; }); }); }
+  function setWeight(id, w) { setCriteria(function (cs) { return cs.map(function (x) { return x.id === id ? Object.assign({}, x, { weight: w }) : x; }); }); }
+  function sortByKey(key) {
+    if (sortKey === key) setSortDir(function (d) { return d === "desc" ? "asc" : "desc"; });
+    else { setSortKey(key); setSortDir("desc"); }
+  }
+
+  const sorted = products.slice().sort(function (a, b) {
+    let va = a[sortKey], vb = b[sortKey];
+    if (sortKey === "prix") {
+      va = parseFloat(String(a.prix).replace(/[^\d.,]/g, "").replace(",", ".")) || 0;
+      vb = parseFloat(String(b.prix).replace(/[^\d.,]/g, "").replace(",", ".")) || 0;
+    }
+    if (typeof va === "string") return sortDir === "desc" ? (vb||"").localeCompare(va||"") : (va||"").localeCompare(vb||"");
+    return sortDir === "desc" ? vb - va : va - vb;
+  });
+
+  const favGroups = (function () {
+    const m = {};
+    favorites.forEach(function (f) { (m[f.searchObjet] = m[f.searchObjet] || []).push(f); });
+    return Object.keys(m).sort(function (a, b) { return a.localeCompare(b); })
+      .map(function (k) { return { name:k, items:m[k] }; });
+  })();
+
+  const btn = { background:c.accent, color:c.bg, border:"none", padding:"12px 22px", borderRadius:8, fontWeight:600, cursor:"pointer", fontSize:15 };
+  const ghost = Object.assign({}, btn, { background:"transparent", color:c.dim, border:"1px solid "+c.border });
+  const input = { background:c.panel, border:"1px solid "+c.border, color:c.text, padding:"12px 14px", borderRadius:8, fontSize:16, width:"100%" };
+  const clamp2 = { display:"-webkit-box", WebkitLineClamp:2, WebkitBoxOrient:"vertical", overflow:"hidden" };
+  function scoreColor(n) { return n >= 75 ? c.accent2 : n >= 50 ? c.sand : c.dim; }
+
+  const gammes = [["low","Low game",c.dim],["mid","Mid game",c.sand],["high","High game",c.accent2]];
+  const cols = [["nom","Produit"],["prix","Prix"],["quality","Qualite"],["value","Q/Prix"],["match","Match"]];
+
+  function NavBtn(p) {
+    const activeV = view === p.id;
+    return (
+      <button onClick={function(){ setView(p.id); }} style={{ background: activeV?c.accent:"transparent", color: activeV?c.bg:c.dim, border:"1px solid "+(activeV?c.accent:c.border), padding:"8px 16px", borderRadius:8, cursor:"pointer", fontWeight:600, fontSize:14 }}>
+        {p.label}{p.badge ? " ("+p.badge+")" : ""}
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ minHeight:"100vh", padding:"32px 20px" }}>
+      <div style={{ maxWidth:980, margin:"0 auto" }}>
+        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"flex-end", flexWrap:"wrap", gap:12, marginBottom:22 }}>
+          <div>
+            <div style={{ color:c.accent, letterSpacing:2, fontSize:12, fontWeight:700, textTransform:"uppercase" }}>Comparateur</div>
+            <h1 style={{ margin:"6px 0 0", fontSize:28, fontWeight:800 }}>Le bon produit, selon tes criteres</h1>
+          </div>
+          <div style={{ display:"flex", gap:8, flexWrap:"wrap" }}>
+            <NavBtn id="compare" label="Comparer" />
+            <NavBtn id="history" label="Historique" badge={history.length||""} />
+            <NavBtn id="favorites" label="Favoris" badge={favorites.length||""} />
+          </div>
+        </div>
+
+        {error ? <div style={{ background:"#3a2420", border:"1px solid #6b3a30", padding:12, borderRadius:8, marginBottom:16 }}>{error}</div> : null}
+
+        {loading ? <Loader steps={loadSteps} active={loadActive} /> : null}
+
+        {!loading && view === "compare" && step === "object" ? (
+          <div style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:12, padding:24 }}>
+            <label style={{ display:"block", fontSize:14, color:c.dim, marginBottom:8 }}>Quel objet tu veux comparer ?</label>
+            <input style={input} placeholder="ex: casque a reduction de bruit, velo gravel..." value={objet} onChange={function(e){ setObjet(e.target.value); }} onKeyDown={function(e){ if(e.key==="Enter") proposeTypes(); }} />
+            <label style={{ display:"block", fontSize:14, color:c.dim, margin:"16px 0 8px" }}>Budget (optionnel)</label>
+            <input style={input} placeholder="ex: moins de 300 euros" value={budget} onChange={function(e){ setBudget(e.target.value); }} />
+            <button style={Object.assign({}, btn, { marginTop:20 })} onClick={proposeTypes}>Continuer</button>
+          </div>
+        ) : null}
+
+        {!loading && view === "compare" && step === "type" ? (
+          <div>
+            <p style={{ color:c.dim, marginTop:0 }}>Pour <strong style={{ color:c.text }}>{objet}</strong>, precise le type exact :</p>
+            <div style={{ display:"grid", gap:10 }}>
+              {productTypes.map(function (t, i) {
+                return (
+                  <div key={i} onClick={function(){ setChosenType(t.type); }} style={{ background: chosenType===t.type?c.panel2:c.panel, border:"1px solid "+(chosenType===t.type?c.accent:c.border), borderRadius:10, padding:14, cursor:"pointer" }}>
+                    <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+                      <span style={{ width:16, height:16, borderRadius:"50%", border:"2px solid "+(chosenType===t.type?c.accent:c.dim), background: chosenType===t.type?c.accent:"transparent", flexShrink:0 }} />
+                      <div>
+                        <div style={{ fontWeight:600 }}>{t.type}</div>
+                        <div style={{ fontSize:13, color:c.dim }}>{t.desc}</div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+            <label style={{ display:"block", fontSize:14, color:c.dim, margin:"18px 0 8px" }}>Precision libre (dimensions, usage, compatibilite...)</label>
+            <input style={input} placeholder="ex: doit tenir dans un sac 40x30cm..." value={precision} onChange={function(e){ setPrecision(e.target.value); }} />
+            <div style={{ display:"flex", gap:12, marginTop:20, flexWrap:"wrap" }}>
+              <button style={ghost} onClick={function(){ setStep("object"); }}>Retour</button>
+              <button style={Object.assign({}, btn, { opacity: (chosenType||precision.trim())?1:0.5 })} onClick={function(){ if(chosenType||precision.trim()) genCriteria(); }}>Analyser les criteres</button>
+            </div>
+          </div>
+        ) : null}
+
+        {!loading && view === "compare" && step === "criteria" ? (
+          <div>
+            <p style={{ color:c.dim, marginTop:0 }}>Criteres pour <strong style={{ color:c.text }}>{fullObjet()}</strong>.</p>
+            <div style={{ display:"grid", gap:10 }}>
+              {criteria.map(function (x) {
+                return (
+                  <div key={x.id} style={{ background:c.panel, border:"1px solid "+(x.active?(x.custom?c.accent:c.border):"#2a2520"), borderRadius:10, padding:14, opacity: x.active?1:0.45 }}>
+                    <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:12 }}>
+                      <div style={{ flex:1 }}>
+                        <div style={{ fontWeight:600 }}>{x.label} {x.custom ? <span style={{ fontSize:11, color:c.accent, fontWeight:600 }}>ajoute</span> : null}</div>
+                        <div style={{ fontSize:13, color:c.dim }}>{x.desc}</div>
+                      </div>
+                      <button onClick={function(){ toggleCrit(x.id); }} style={{ background: x.active?"transparent":c.accent2, border:"1px solid "+(x.active?c.border:c.accent2), color: x.active?c.dim:c.bg, borderRadius:6, padding:"6px 10px", cursor:"pointer", fontSize:13, whiteSpace:"nowrap" }}>{x.active?"Ignorer":"Reactiver"}</button>
+                    </div>
+                    {x.active ? (
+                      <div style={{ display:"flex", alignItems:"center", gap:10, marginTop:10 }}>
+                        <span style={{ fontSize:12, color:c.dim, width:70 }}>Importance</span>
+                        <input type="range" min="1" max="5" value={x.weight} onChange={function(e){ setWeight(x.id, parseInt(e.target.value,10)); }} style={{ flex:1 }} />
+                        <span style={{ width:28, textAlign:"right", color:c.accent, fontWeight:700 }}>{x.weight}</span>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ background:c.panel2, border:"1px dashed "+c.border, borderRadius:10, padding:14, marginTop:12 }}>
+              <label style={{ display:"block", fontSize:13, color:c.dim, marginBottom:8 }}>Ajouter un critere precis (analyse par l'IA)</label>
+              <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+                <input style={Object.assign({}, input, { flex:1, minWidth:200 })} placeholder="ex: autonomie superieure a 30h..." value={addCritText} onChange={function(e){ setAddCritText(e.target.value); }} onKeyDown={function(e){ if(e.key==="Enter") addCustomCriterion(); }} />
+                <button style={Object.assign({}, btn, { opacity: addingCrit?0.6:1 })} onClick={addCustomCriterion} disabled={addingCrit}>{addingCrit?"Analyse...":"Ajouter"}</button>
+              </div>
+            </div>
+            <div style={{ display:"flex", gap:12, marginTop:20 }}>
+              <button style={ghost} onClick={function(){ setStep("type"); }}>Retour</button>
+              <button style={btn} onClick={function(){ scan(false); }}>Lancer le scan</button>
+            </div>
+          </div>
+        ) : null}
+
+        {!loading && view === "compare" && step === "results" ? (
+          <div>
+            {market ? (
+              <div style={{ background:c.panel2, border:"1px solid "+c.border, borderRadius:12, padding:18, marginBottom:18 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", flexWrap:"wrap", gap:8, marginBottom:12 }}>
+                  <strong style={{ fontSize:15 }}>Le marche en un coup d'oeil</strong>
+                  <span style={{ color:c.dim, fontSize:14 }}>Prix moyen : <strong style={{ color:c.sand }}>{market.prixMoyen}</strong></span>
+                </div>
+                <div style={{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(200px,1fr))", gap:12 }}>
+                  {gammes.map(function (g) {
+                    return (
+                      <div key={g[0]} onClick={function(){ compareBrands(g[0], g[1]); }} style={{ borderLeft:"3px solid "+g[2], padding:"4px 8px 4px 12px", cursor:"pointer", borderRadius:"0 6px 6px 0" }}>
+                        <div style={{ fontSize:12, color:g[2], fontWeight:700, textTransform:"uppercase", display:"flex", justifyContent:"space-between" }}>
+                          <span>{g[1]}</span><span style={{ color:c.accent, fontSize:11 }}>comparer</span>
+                        </div>
+                        <div style={{ fontSize:13, fontWeight:600, marginTop:2 }}>{market[g[0]] ? market[g[0]].marques : ""}</div>
+                        <div style={{ fontSize:13, color:c.dim, marginTop:2 }}>{market[g[0]] ? market[g[0]].desc : ""}</div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {brandPanel ? (
+              <div style={{ background:c.panel2, border:"1px solid "+c.accent, borderRadius:12, padding:18, marginBottom:18 }}>
+                <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12 }}>
+                  <strong style={{ fontSize:15 }}>Marques - {brandPanel.gamme}</strong>
+                  <button onClick={function(){ setBrandPanel(null); }} style={{ background:"transparent", border:"none", color:c.dim, cursor:"pointer", fontSize:20 }}>x</button>
+                </div>
+                {brandPanel.loading ? <div style={{ color:c.dim, fontSize:14 }}>Comparaison en cours...</div>
+                  : brandPanel.error ? <div style={{ color:c.danger, fontSize:14 }}>Comparaison impossible.</div>
+                  : (
+                    <div style={{ display:"grid", gap:10 }}>
+                      {brandPanel.brands.map(function (b, i) {
+                        return (
+                          <div key={i} style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:8, padding:12 }}>
+                            <div style={{ display:"flex", justifyContent:"space-between", flexWrap:"wrap", gap:6 }}>
+                              <strong>{b.marque}</strong><span style={{ color:c.sand, fontSize:13 }}>{b.prix}</span>
+                            </div>
+                            <div style={{ fontSize:13, marginTop:6 }}><span style={{ color:c.accent2 }}>+ </span>{b.forces}</div>
+                            <div style={{ fontSize:13, marginTop:2 }}><span style={{ color:c.danger }}>- </span>{b.faiblesses}</div>
+                            <div style={{ fontSize:12, color:c.dim, marginTop:4 }}>Pour : {b.pourQui}</div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+              </div>
+            ) : null}
+
+            <p style={{ color:c.dim, marginTop:0 }}>
+              Resultats pour <strong style={{ color:c.text }}>{objet}</strong>. Clique un en-tete pour trier, le coeur pour liker.
+              {removed.length > 0 ? <span> - <strong style={{ color:c.danger }}>{removed.length}</strong> retire(s).</span> : null}
+            </p>
+
+            <div style={{ overflowX:"auto", background:c.panel, border:"1px solid "+c.border, borderRadius:12 }}>
+              <table style={{ width:"100%", fontSize:14, minWidth:780 }}>
+                <thead>
+                  <tr style={{ textAlign:"left", color:c.dim, fontSize:12, textTransform:"uppercase" }}>
+                    <th style={{ padding:"12px 10px", borderBottom:"1px solid "+c.border, width:50 }}></th>
+                    <th style={{ padding:"12px 10px", borderBottom:"1px solid "+c.border, width:50 }}>Photo</th>
+                    {cols.map(function (col) {
+                      return (
+                        <th key={col[0]} onClick={function(){ sortByKey(col[0]); }} style={{ padding:"12px 10px", cursor:"pointer", borderBottom:"1px solid "+c.border, whiteSpace:"nowrap" }}>
+                          {col[1]} {sortKey===col[0] ? (sortDir==="desc"?"v":"^") : ""}
+                        </th>
+                      );
+                    })}
+                    <th style={{ padding:"12px 10px", borderBottom:"1px solid "+c.border, width:84 }}>Lien</th>
+                    <th style={{ padding:"12px 10px", borderBottom:"1px solid "+c.border, width:36 }}></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sorted.map(function (p, i) {
+                    const liked = isLiked(p);
+                    return (
+                      <tr key={i} style={{ borderBottom:"1px solid "+c.border }}>
+                        <td style={{ padding:"10px", textAlign:"center" }}>
+                          <button onClick={function(){ toggleLike(p); }} title={liked?"Retirer des favoris":"Liker"} style={{ background:"transparent", border:"none", cursor:"pointer", fontSize:18, color: liked?c.danger:c.dim }}>{liked?"\u2665":"\u2661"}</button>
+                        </td>
+                        <td style={{ padding:"10px" }}><Thumb p={p} /></td>
+                        <td style={{ padding:"10px", maxWidth:260 }}>
+                          <div style={{ fontWeight:600, marginBottom:2 }}>{p.nom} {p.fromBrand ? <span style={{ fontSize:11, color:c.accent, fontWeight:600 }}>{p.gamme ? p.gamme+" game" : "ajoute"}</span> : null}</div>
+                          <div style={Object.assign({}, clamp2, { fontSize:12, color:c.dim })}>{p.desc || p.note}</div>
+                        </td>
+                        <td style={{ padding:"10px", whiteSpace:"nowrap" }}>{p.prix}</td>
+                        {["quality","value","match"].map(function (k) {
+                          return <td key={k} style={{ padding:"10px" }}><span style={{ color:scoreColor(p[k]), fontWeight:700 }}>{p[k]}</span></td>;
+                        })}
+                        <td style={{ padding:"10px" }}>
+                          <div style={{ display:"flex", flexDirection:"column", gap:4 }}>
+                            {looksValidUrl(p.url) ? <a href={p.url} target="_blank" rel="noreferrer" style={{ background:c.accent, color:c.bg, padding:"5px 9px", borderRadius:6, textDecoration:"none", fontSize:12, fontWeight:600, textAlign:"center" }}>Voir</a> : null}
+                            <a href={searchUrl(p.nom)} target="_blank" rel="noreferrer" style={{ color:c.dim, border:"1px solid "+c.border, padding:"4px 9px", borderRadius:6, textDecoration:"none", fontSize:12, fontWeight:600, textAlign:"center", whiteSpace:"nowrap" }}>Chercher</a>
+                          </div>
+                        </td>
+                        <td style={{ padding:"10px", textAlign:"center" }}>
+                          <button onClick={function(){ removeProduct(p); }} title="Retirer" style={{ background:"transparent", border:"none", color:c.dim, cursor:"pointer", fontSize:18 }}>x</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div style={{ display:"flex", gap:12, marginTop:20, flexWrap:"wrap" }}>
+              {removed.length > 0 ? <button style={btn} onClick={function(){ scan(true); }}>Rescan affine</button> : null}
+              <button style={ghost} onClick={function(){ setShowBrandInput(!showBrandInput); }}>Ajouter des marques connues</button>
+              <button style={ghost} onClick={function(){ setShowRange(!showRange); }}>Filtrer par gamme de prix</button>
+              <button style={ghost} onClick={function(){ setStep("criteria"); }}>Ajuster les criteres</button>
+              <button style={ghost} onClick={function(){ setStep("object"); setObjet(""); setProducts([]); setRemoved([]); setCriteria([]); setMarket(null); setBrandPanel(null); setShowRange(false); setProductTypes([]); setChosenType(""); setPrecision(""); setShowBrandInput(false); setBrandQuery(""); }}>Nouvel objet</button>
+            </div>
+
+            {showBrandInput ? (
+              <div style={{ background:c.panel, border:"1px solid "+c.accent, borderRadius:10, padding:16, marginTop:14 }}>
+                <div style={{ fontSize:14, color:c.dim, marginBottom:10 }}>Indique des marques que tu connais.</div>
+                <div style={{ display:"flex", gap:10, flexWrap:"wrap" }}>
+                  <input style={Object.assign({}, input, { flex:1, minWidth:220 })} placeholder="ex: Sony, Bose, Sennheiser..." value={brandQuery} onChange={function(e){ setBrandQuery(e.target.value); }} onKeyDown={function(e){ if(e.key==="Enter") addBrandProducts(); }} />
+                  <button style={btn} onClick={addBrandProducts}>Analyser et ajouter</button>
+                </div>
+              </div>
+            ) : null}
+
+            {showRange ? (
+              <div style={{ background:c.panel, border:"1px solid "+c.accent, borderRadius:10, padding:16, marginTop:14 }}>
+                <div style={{ fontSize:14, color:c.dim, marginBottom:10 }}>Affine la fourchette et relance un scan cible.</div>
+                <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
+                  <input style={Object.assign({}, input, { width:110 })} type="number" placeholder="Min" value={rangeMin} onChange={function(e){ setRangeMin(e.target.value); }} />
+                  <span style={{ color:c.dim }}>-</span>
+                  <input style={Object.assign({}, input, { width:110 })} type="number" placeholder="Max" value={rangeMax} onChange={function(e){ setRangeMax(e.target.value); }} />
+                  <button style={btn} onClick={scanRange}>Relancer</button>
+                </div>
+              </div>
+            ) : null}
+
+            <p style={{ fontSize:12, color:c.dim, marginTop:16 }}>Prix, notes et images indicatifs (recherche web). A verifier avant achat.</p>
+          </div>
+        ) : null}
+
+        {!loading && view === "history" ? (
+          <div>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14, flexWrap:"wrap", gap:10 }}>
+              <strong style={{ fontSize:18 }}>Historique des recherches</strong>
+              {history.length > 0 ? <button style={Object.assign({}, ghost, { color:c.danger, borderColor:c.danger })} onClick={clearHistory}>Tout effacer</button> : null}
+            </div>
+            {history.length === 0 ? (
+              <div style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:12, padding:28, textAlign:"center", color:c.dim }}>Aucune recherche pour le moment.</div>
+            ) : (
+              <div style={{ display:"grid", gap:10 }}>
+                {history.map(function (h) {
+                  return (
+                    <div key={h.id} style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:10, padding:14, display:"flex", justifyContent:"space-between", alignItems:"center", gap:12 }}>
+                      <div onClick={function(){ askRelaunch(h); }} style={{ flex:1, cursor:"pointer" }}>
+                        <div style={{ fontWeight:600 }}>{h.objet}</div>
+                        <div style={{ fontSize:12, color:c.dim, marginTop:2 }}>{dateLabel(h.ts)} - {(h.criteria||[]).filter(function(x){ return x.active!==false; }).length} criteres - {h.count} resultats</div>
+                      </div>
+                      <button style={Object.assign({}, btn, { padding:"8px 14px", fontSize:13 })} onClick={function(){ askRelaunch(h); }}>Relancer</button>
+                      <button onClick={function(){ removeHistory(h.id); }} title="Supprimer" style={{ background:"transparent", border:"none", color:c.dim, cursor:"pointer", fontSize:18 }}>x</button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {!loading && view === "favorites" ? (
+          <div>
+            <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14, flexWrap:"wrap", gap:10 }}>
+              <strong style={{ fontSize:18 }}>Favoris</strong>
+              {favorites.length > 0 ? <button style={Object.assign({}, ghost, { color:c.danger, borderColor:c.danger })} onClick={clearFavorites}>Tout effacer</button> : null}
+            </div>
+            {favGroups.length === 0 ? (
+              <div style={{ background:c.panel, border:"1px solid "+c.border, borderRadius:12, padding:28, textAlign:"center", color:c.dim }}>Aucun favori. Like un produit pour le retrouver ici.</div>
+            ) : (
+              <div style={{ display:"grid", gap:14 }}>
+                {favGroups.map(function (grp) {
+                  const open = favOpen[grp.name] !== false;
+                  return (
+                    <div key={grp.name} style={{ background:c.panel2, border:"1px solid "+c.border, borderRadius:12, overflow:"hidden" }}>
+                      <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", padding:"12px 16px", cursor:"pointer", background:c.panel }} onClick={function(){ const n = Object.assign({}, favOpen); n[grp.name] = !open; setFavOpen(n); }}>
+                        <div>
+                          <strong>{grp.name}</strong>
+                          <span style={{ color:c.dim, fontSize:13 }}> - {grp.items.length} like(s)</span>
+                        </div>
+                        <div style={{ display:"flex", gap:10, alignItems:"center" }}>
+                          <button style={Object.assign({}, btn, { padding:"6px 12px", fontSize:13 })} onClick={function(e){ e.stopPropagation(); askRelaunch(grp.items[0]); }}>Nouvelle comparaison</button>
+                          <span style={{ color:c.dim }}>{open?"\u25b2":"\u25bc"}</span>
+                        </div>
+                      </div>
+                      {open ? (
+                        <div style={{ padding:"8px 16px 16px" }}>
+                          {grp.items.map(function (f) {
+                            return (
+                              <div key={f.id} style={{ display:"flex", gap:12, alignItems:"center", padding:"10px 0", borderBottom:"1px solid "+c.border }}>
+                                <Thumb p={f} />
+                                <div style={{ flex:1, minWidth:0 }}>
+                                  <div style={{ fontWeight:600 }}>{f.nom}</div>
+                                  <div style={Object.assign({}, clamp2, { fontSize:12, color:c.dim })}>{f.desc}</div>
+                                </div>
+                                <div style={{ fontSize:13, whiteSpace:"nowrap", color:c.sand }}>{f.prix}</div>
+                                {looksValidUrl(f.url) ? <a href={f.url} target="_blank" rel="noreferrer" style={{ background:c.accent, color:c.bg, padding:"6px 10px", borderRadius:6, textDecoration:"none", fontSize:13, fontWeight:600 }}>Voir</a> : null}
+                                <a href={searchUrl(f.nom)} target="_blank" rel="noreferrer" style={{ color:c.dim, border:"1px solid "+c.border, padding:"5px 10px", borderRadius:6, textDecoration:"none", fontSize:13, fontWeight:600 }}>Chercher</a>
+                                <button onClick={function(){ removeFavorite(f.id); }} title="Supprimer" style={{ background:"transparent", border:"none", color:c.dim, cursor:"pointer", fontSize:18 }}>x</button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {relaunch ? (
+          <div style={{ position:"fixed", top:0, left:0, right:0, bottom:0, background:"rgba(0,0,0,0.6)", display:"flex", alignItems:"center", justifyContent:"center", padding:20, zIndex:50 }} onClick={function(){ setRelaunch(null); }}>
+            <div style={{ background:c.panel, border:"1px solid "+c.accent, borderRadius:14, padding:22, maxWidth:420, width:"100%" }} onClick={function(e){ e.stopPropagation(); }}>
+              <strong style={{ fontSize:16 }}>Relancer une comparaison</strong>
+              <p style={{ color:c.dim, fontSize:14, marginTop:8 }}>Pour <strong style={{ color:c.text }}>{relaunch.objet || relaunch.searchObjet}</strong>, avec ses {(relaunch.criteria||[]).length} criteres.</p>
+              <div style={{ display:"grid", gap:10, marginTop:16 }}>
+                <button style={btn} onClick={doRelaunchScan}>Relancer le scan direct</button>
+                <button style={ghost} onClick={doRelaunchEdit}>Ajuster les criteres d'abord</button>
+                <button style={Object.assign({}, ghost, { border:"none" })} onClick={function(){ setRelaunch(null); }}>Annuler</button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <p style={{ fontSize:11, color:c.dim, marginTop:40, textAlign:"center" }}>
+          Les resultats proviennent d'une recherche web automatisee et peuvent contenir des erreurs. Verifie toujours avant d'acheter.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>

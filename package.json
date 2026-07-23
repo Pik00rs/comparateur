@@ -1,0 +1,7 @@
+{
+  "name": "comparateur",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Comparateur de produits assiste par IA",
+  "engines": { "node": ">=18" }
+}
