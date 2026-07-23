@@ -2,6 +2,7 @@
   "name": "comparateur",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "Comparateur de produits assiste par IA",
   "engines": { "node": ">=18" }
 }
